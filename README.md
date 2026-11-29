@@ -215,6 +215,12 @@ python src/compare_label_sets.py --tag seeds \
 python src/compare_label_sets.py --tag pilot_updates \
     default_lr5e-5=data/processed/forgetting_labels.csv \
     lr1e-5=data/processed/forgetting_labels_lr1e-5.csv
+
+# Task 18: controlled update versus Pythia checkpoint scenario
+python src/compare_label_sets.py --tag checkpoint_scenario --apriori \
+    --title 'Task 18: controlled update vs Pythia checkpoint scenario' \
+    controlled=data/processed/forgetting_labels_lr1e-5.csv \
+    checkpoint=results/frozen/labels_pythia160m_checkpoints.csv
 ```
 
 Outputs: `results/compare_<tag>_runs.csv` (one row per run),
