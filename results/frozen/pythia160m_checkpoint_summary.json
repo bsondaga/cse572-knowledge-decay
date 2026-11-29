@@ -1,0 +1,9 @@
+{
+  "earlier_checkpoint": "EleutherAI/pythia-160m@step50000",
+  "later_checkpoint": "EleutherAI/pythia-160m@step143000",
+  "evaluated_facts": 13059,
+  "known_facts": 875,
+  "forgotten_facts": 224,
+  "forgetting_rate": 0.256,
+  "labels_file": "/content/repo15/results/frozen/labels_pythia160m_checkpoints.csv"
+}
