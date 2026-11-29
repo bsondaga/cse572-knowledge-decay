@@ -795,6 +795,162 @@ class FinalTableTests(RunnerFixture, unittest.TestCase):
         self.assertEqual(len(build_final_table(summary, transfer)), 5)
 
 
+# --------------------------------------------------------------------------
+# Commit 3: experiment orchestration and outputs
+# --------------------------------------------------------------------------
+
+from src.larger_model_predictors import (  # noqa: E402
+    GRAPHSAGE_DEFERRAL_STATEMENT,
+    TASK22_OUTPUT_NAMES,
+    build_summary_markdown,
+    run_task22_experiment,
+    validate_records,
+    write_task22_outputs,
+)
+
+
+def task5_frame_with_prevalence(sources):
+    frame = to_task5_frame(sources)
+    for seed in (0, 1, 2):
+        frame.loc[len(frame)] = {"population": "known", "seed": seed, "model": "prevalence",
+                                 "n_train": 1, "n_val": 1, "n_test": 1, "train_prevalence": 0.5,
+                                 "auprc": 0.5, "f1": 0.6, "recall_at_1": 0.0,
+                                 "recall_at_5": 0.1, "recall_at_10": 0.2}
+    return frame
+
+
+class ExperimentTests(RunnerFixture, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        sources = [run.sources[m] for run in cls.runs for m in ("logistic_regression", "lightgbm")]
+        cls.task5 = task5_frame_with_prevalence(sources)
+        cls.lr_spy = SpyFactory(make_logistic_pipeline)
+        cls.outputs = run_task22_experiment(
+            cls.dataset, task5_metrics=cls.task5,
+            model_factories={"logistic_regression": cls.lr_spy,
+                             "lightgbm": make_lightgbm_classifier},
+            **cls.kwargs)
+
+    def test_covers_all_seeds_and_evaluations(self):
+        records = self.outputs.records
+        self.assertEqual(tuple(records.columns), METRIC_RECORD_COLUMNS)
+        self.assertEqual(len(records), 24)
+        self.assertEqual(sorted(records.seed.unique()), [0, 1, 2])
+        self.assertEqual(records.groupby("seed").size().tolist(), [8, 8, 8])
+        validate_records(records, self.outputs.transfer_sets)
+        self.assertEqual([t["seed"] for t in self.outputs.transfer_sets], [0, 1, 2])
+
+    def test_one_410m_fit_per_seed_and_cross_fits_on_160m_labels(self):
+        # LR spy: per seed one 410m same-model fit and one 160m fit -> 6 fits.
+        self.assertEqual(len(self.lr_spy.fits), 6)
+        y410 = self.dataset.set_index("id")[TARGET_410M]
+        known160 = self.dataset_160m.loc[self.dataset_160m.guessable == 0].reset_index(drop=True)
+        y160 = self.dataset_160m.set_index("id")["forgotten_lr1e5"]
+        kinds = []
+        for features, labels in self.lr_spy.fits:
+            if len(features) == len(load_410m_split(self.dataset, 0, self.dir410).train_ids):
+                ids = self.dataset.loc[features.index, "id"]
+                np.testing.assert_array_equal(labels, y410.loc[ids].to_numpy())
+                kinds.append("410m")
+            else:
+                ids = known160.loc[features.index, "id"]
+                np.testing.assert_array_equal(labels, y160.loc[ids].to_numpy())
+                kinds.append("160m")
+        self.assertEqual(sorted(kinds), ["160m"] * 3 + ["410m"] * 3)
+
+    def test_same_fitted_model_scores_full_and_transfer(self):
+        run = run_seed(self.dataset, 2, **self.kwargs)
+        model = run.same_models["lightgbm"].model
+        features = select_predictors(self.dataset)
+        full_scores = lm.predict_risk(model, features.iloc[run.same_models["lightgbm"]
+                                                           .split.indices.test])
+        np.testing.assert_allclose(full_scores, run.same_models["lightgbm"].test_scores)
+        record = [r for r in run.records if (r["model"], r["train_labels"], r["eval_set"])
+                  == ("lightgbm", "410m", "transfer_test")][0]
+        transfer_scores = lm.predict_risk(model, features.iloc[run.transfer.row_indices])
+        self.assertAlmostEqual(record["auprc"],
+                               score_metrics(run.transfer.labels, transfer_scores)["auprc"])
+
+    def test_reproduction_is_checked(self):
+        wrong = self.task5.copy()
+        wrong.loc[wrong.model == "lightgbm_full", "f1"] += 0.01
+        with self.assertRaisesRegex(ValueError, "reproduce Task 5"):
+            run_task22_experiment(self.dataset, task5_metrics=wrong, **self.kwargs)
+
+    def test_comparisons_paired_by_seed_and_aggregated(self):
+        records = self.outputs.records.set_index(["seed", "model", "train_labels", "eval_set"])
+        for row in self.outputs.comparisons.itertuples(index=False):
+            self.assertAlmostEqual(row.same_auprc,
+                                   records.loc[(row.seed, row.model, "410m", "transfer_test"), "auprc"])
+            self.assertAlmostEqual(row.cross_auprc,
+                                   records.loc[(row.seed, row.model, "160m", "transfer_test"), "auprc"])
+            self.assertAlmostEqual(row.prevalence_auprc,
+                                   records.loc[(row.seed, "prevalence", "prevalence",
+                                                "transfer_test"), "auprc"])
+        summary = self.outputs.transfer_summary.set_index("model")
+        for model in ("logistic_regression", "lightgbm"):
+            group = self.outputs.comparisons.loc[self.outputs.comparisons.model == model]
+            if not group.transfer_ratio.isna().any():
+                self.assertAlmostEqual(summary.loc[model, "transfer_ratio_mean"],
+                                       group.transfer_ratio.mean())
+            self.assertAlmostEqual(summary.loc[model, "cross_minus_same_auprc_std"],
+                                   group.cross_minus_same_auprc.std(ddof=1))
+
+    def test_verdict_uses_predeclared_rule(self):
+        self.assertEqual(lm.TRANSFER_RATIO_THRESHOLD, 0.5)
+        expected = transfer_verdict(self.outputs.comparisons)
+        self.assertEqual(self.outputs.verdict["overall"], expected["overall"])
+        for model, details in expected["models"].items():
+            actual = self.outputs.verdict["models"][model]
+            self.assertEqual(actual["verdict"], details["verdict"])
+            np.testing.assert_array_equal(actual["ratios"], details["ratios"])  # NaN-aware
+        self.assertIn(self.outputs.verdict["overall"],
+                      {"supported", "not_supported", "inconclusive"})
+
+    def test_final_table_rows(self):
+        table = self.outputs.final_table
+        self.assertEqual(list(table.row_name), [n for n, _, _ in lm.PRIMARY_ROWS]
+                         + [n for n, _ in lm.CONTEXT_ROWS])
+        self.assertEqual((table.row_type == "primary").sum(), 5)
+
+    def test_summary_content(self):
+        text = build_summary_markdown(self.outputs)
+        self.assertIn("Cohen's κ", text)
+        self.assertIn(f"{self.outputs.overlap['agreement_all_shared']['cohen_kappa']:.3f}", text)
+        self.assertIn("forgetting prevalence", text)
+        self.assertIn(f"{self.outputs.prevalence_410m:.3f}", text)
+        self.assertIn(GRAPHSAGE_DEFERRAL_STATEMENT, text)
+        self.assertIn("guessable", text)
+        self.assertIn("recall@k is arbitrary", text)
+        self.assertIn("significance", text)
+        verdict_word = {"supported": "SUPPORTED", "not_supported": "NOT SUPPORTED",
+                        "inconclusive": "INCONCLUSIVE"}[self.outputs.verdict["overall"]]
+        self.assertIn(f"**Transfer: {verdict_word}.**", text)
+
+    def test_writer_creates_exactly_three_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = write_task22_outputs(self.outputs, Path(directory))
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()),
+                             sorted(TASK22_OUTPUT_NAMES.values()))
+            self.assertEqual(len(pd.read_csv(paths["metrics_by_seed"])), 24)
+            self.assertEqual(len(pd.read_csv(paths["final_table"])), 7)
+            self.assertIn("## Verdict", paths["summary_markdown"].read_text(encoding="utf-8"))
+
+    def test_validate_records_rejects_bad_tables(self):
+        records = self.outputs.records
+        with self.assertRaisesRegex(ValueError, "exactly"):
+            validate_records(records.iloc[1:], self.outputs.transfer_sets)
+        wrong_sizes = [dict(t, n_transfer_test=t["n_transfer_test"] + 1)
+                       for t in self.outputs.transfer_sets]
+        with self.assertRaisesRegex(ValueError, "transfer-test size"):
+            validate_records(records, wrong_sizes)
+        broken = records.copy()
+        broken.loc[0, "auprc_lift"] += 0.5
+        with self.assertRaisesRegex(ValueError, "auprc_lift"):
+            validate_records(broken, self.outputs.transfer_sets)
+
+
 class RealArtifactTests(unittest.TestCase):
     """Read-only checks on the committed frozen files, skipped if absent."""
 
