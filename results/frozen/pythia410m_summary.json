@@ -1,0 +1,14 @@
+{
+  "model": "EleutherAI/pythia-410m",
+  "updated_checkpoint": "/content/repo21/results/controlled_update/pythia-410m-tinystories-lr1e-5-seed0",
+  "training_dataset": "roneneldan/TinyStories",
+  "training_split": "train",
+  "training_examples": 128,
+  "learning_rate": 1e-05,
+  "seed": 0,
+  "evaluated_facts": 13059,
+  "known_facts": 1238,
+  "forgotten_facts": 176,
+  "forgetting_rate": 0.1421647819063005,
+  "labels_file": "/content/repo21/results/frozen/labels_pythia410m.csv"
+}
