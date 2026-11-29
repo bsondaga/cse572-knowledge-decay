@@ -21,7 +21,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INPUT = ROOT / "data" / "processed" / "popqa_clean.csv"
 DEFAULT_EARLY_MODEL = "EleutherAI/pythia-160m"
-DEFAULT_EARLY_REVISION = "step1000"
+DEFAULT_EARLY_REVISION = "step50000"
 DEFAULT_LATE_MODEL = "EleutherAI/pythia-160m"
 DEFAULT_LATE_REVISION = "step143000"
 DEFAULT_EARLY_RESULTS = ROOT / "data" / "processed" / "pythia160m_early_results.csv"
@@ -76,6 +76,14 @@ def run_checkpoint_scenario(
         early_results_path,
         early_metrics_path,
     )
+    baseline_correct = sum(
+        bool(prediction["baseline_exact_match"]) for prediction in early_predictions
+    )
+    if not baseline_correct:
+        raise ValueError(
+            f"Early checkpoint {early_name} answered 0/{len(facts)} facts correctly; "
+            "choose a later training checkpoint before running the late checkpoint."
+        )
 
     late_name = _checkpoint_name(late_model, late_revision)
     late_predictions = evaluate_facts(
