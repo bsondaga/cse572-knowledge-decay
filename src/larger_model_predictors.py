@@ -993,18 +993,304 @@ def build_final_table(
 
 
 # --------------------------------------------------------------------------
+# Commit 3: experiment, validation, summary and outputs
+# --------------------------------------------------------------------------
+
+RESULTS_DIR = ROOT / "results"
+TASK22_OUTPUT_NAMES = {
+    "metrics_by_seed": "task22_metrics_by_seed.csv",
+    "final_table": "task22_final_table.csv",
+    "summary_markdown": "task22_summary.md",
+}
+GRAPHSAGE_DEFERRAL_STATEMENT = (
+    "GraphSAGE was deferred: Tasks 13 and 17 found no measurable advantage from graph "
+    "topology, so Task 22 prioritized the required Logistic Regression / LightGBM "
+    "same-model and cross-model comparison."
+)
+
+
+@dataclass
+class Task22Outputs:
+    records: pd.DataFrame
+    comparisons: pd.DataFrame
+    metric_summary: pd.DataFrame
+    transfer_summary: pd.DataFrame
+    final_table: pd.DataFrame
+    verdict: dict[str, object]
+    overlap: dict[str, dict]
+    transfer_sets: list[dict[str, float]]
+    prevalence_160m_primary: float
+    prevalence_410m: float
+
+
+def validate_records(records: pd.DataFrame, transfer_sets: list[dict[str, float]]) -> None:
+    """Coverage, uniqueness, finiteness, test counts and lift for the per-seed records."""
+    if tuple(records.columns) != METRIC_RECORD_COLUMNS:
+        raise ValueError("metric records do not match the approved schema")
+    expected = {(s, *key) for s in SEEDS for key in RECORD_ORDER}
+    found = set(zip(records["seed"], records["model"], records["train_labels"],
+                    records["eval_set"]))
+    if found != expected or len(records) != len(expected):
+        raise ValueError("metric records must contain exactly the 8 evaluations x 3 seeds")
+    numeric = records[list(METRIC_RECORD_COLUMNS[4:])].to_numpy(dtype=float)
+    if not np.isfinite(numeric).all():
+        raise ValueError("metric records must be finite")
+    if not np.allclose(records["auprc_lift"], records["auprc"] / records["prevalence"]):
+        raise ValueError("auprc_lift must equal auprc / evaluation prevalence")
+    sizes = {t["seed"]: (t["n_transfer_test"], t["n_transfer_positive"]) for t in transfer_sets}
+    for row in records.itertuples(index=False):
+        if row.eval_set == "transfer_test" and (row.n_test, row.n_positive) != sizes[row.seed]:
+            raise ValueError(f"seed {row.seed} {row.model}: wrong transfer-test size")
+    if not records.equals(records_frame(records.to_dict("records"))):
+        raise ValueError("metric records are not in the deterministic order")
+
+
+def run_task22_experiment(
+    dataset: pd.DataFrame | None = None,
+    *,
+    dataset_160m: pd.DataFrame | None = None,
+    task5_metrics: pd.DataFrame | None = None,
+    splits_410m_dir: Path = SPLITS_410M_DIR,
+    splits_160m_dir: Path = SPLITS_160M_KNOWN_DIR,
+    model_factories=None,
+) -> Task22Outputs:
+    """Run all seeds, verify the 160m source models, and build every Task 22 table."""
+    dataset = load_410m_dataset() if dataset is None else dataset
+    dataset_160m = (load_frozen_dataset(REAL_DATASET_160M_PATH) if dataset_160m is None
+                    else dataset_160m)
+    task5_metrics = pd.read_csv(TASK5_METRICS_PATH) if task5_metrics is None else task5_metrics
+    runs = [run_seed(dataset, seed, dataset_160m=dataset_160m, splits_410m_dir=splits_410m_dir,
+                     splits_160m_dir=splits_160m_dir, model_factories=model_factories)
+            for seed in SEEDS]
+    check_160m_reproduction([run.sources[m] for run in runs for m in MODEL_NAMES],
+                            task5_metrics)
+    records = records_frame([r for run in runs for r in run.records])
+    transfer_sets = [run.transfer.report() for run in runs]
+    validate_records(records, transfer_sets)
+    comparisons = comparisons_frame([c for run in runs for c in run.comparisons])
+    metric_summary = aggregate_metrics(records)
+    transfer_summary = aggregate_transfer(comparisons)
+    labels_160m = dataset_160m[["id", "guessable", TARGET_160M]]
+    known_160m = labels_160m.loc[labels_160m["guessable"] == 0, TARGET_160M]
+    return Task22Outputs(
+        records=records,
+        comparisons=comparisons,
+        metric_summary=metric_summary,
+        transfer_summary=transfer_summary,
+        final_table=build_final_table(metric_summary, transfer_summary, task5_metrics),
+        verdict=transfer_verdict(comparisons),
+        overlap=real_overlap_report(labels_160m=labels_160m, dataset_410m=dataset),
+        transfer_sets=transfer_sets,
+        prevalence_160m_primary=float(known_160m.mean()),
+        prevalence_410m=float(dataset[TARGET_410M].mean()),
+    )
+
+
+def _pm(mean: float, std: float, digits: int = 3) -> str:
+    return f"{mean:.{digits}f} ± {std:.{digits}f}"
+
+
+MODEL_TITLES = {"logistic_regression": "Logistic Regression", "lightgbm": "LightGBM"}
+ROW_TITLES = {
+    "pythia410m_prevalence": "410m prevalence baseline",
+    "pythia410m_logistic_regression": "410m same-model Logistic Regression",
+    "pythia410m_lightgbm": "410m same-model LightGBM",
+    "pythia160m_to_410m_logistic_regression": "160m → 410m Logistic Regression",
+    "pythia160m_to_410m_lightgbm": "160m → 410m LightGBM",
+    "pythia160m_task5_logistic_regression": "Context: 160m Task 5 Logistic Regression",
+    "pythia160m_task5_lightgbm": "Context: 160m Task 5 LightGBM",
+}
+
+
+def build_summary_markdown(outputs: Task22Outputs) -> str:
+    summary = outputs.metric_summary.set_index(["model", "train_labels", "eval_set"])
+    transfer = outputs.transfer_summary.set_index("model")
+    sets = outputs.overlap["sets"]
+    shared = outputs.overlap["agreement_all_shared"]
+    primary_shared = outputs.overlap["agreement_160m_primary"]
+    sizes = ", ".join(f"seed {t['seed']}: {t['n_transfer_test']} facts / "
+                      f"{t['n_transfer_positive']} forgotten" for t in outputs.transfer_sets)
+    lines = [
+        "# Task 22: forgetting-risk predictors on Pythia-410m",
+        "",
+        "Same-model: Task 5 Logistic Regression and LightGBM (unchanged settings, original 18 "
+        "predictors) trained on the 410m labels of the frozen `results/splits/pythia410m` train "
+        "partitions. Cross-model: the Task 5 160m models (285-fact population, frozen 199-fact "
+        "train partitions, 160m labels; reproduce committed Task 5 metrics exactly) scored "
+        "against 410m labels. Mean ± sample SD over seeds 0, 1, 2.",
+        "",
+        "## Data shift",
+        "",
+        f"- 410m known facts: {sets['n_410m_labeled']:,}; 410m forgetting prevalence "
+        f"{outputs.prevalence_410m:.3f}, versus {outputs.prevalence_160m_primary:.2f} in the "
+        f"160m primary population (285 facts).",
+        f"- {sets['n_160m_labeled_and_410m']} labeled facts are shared by both models "
+        f"({sets['n_160m_primary_and_410m']} of the 285 primary 160m facts). On the shared "
+        f"facts, raw agreement is {shared['raw_agreement']:.3f} but Cohen's κ = "
+        f"{shared['cohen_kappa']:.3f} (κ = {primary_shared['cohen_kappa']:.3f} on the primary "
+        f"overlap): whether 160m forgot a fact says essentially nothing about whether 410m did.",
+        f"- Transfer test sets (410m test partition minus that seed's 160m training facts): "
+        f"{sizes}. Every primary row below is scored on exactly these facts.",
+        "",
+        "## Results (transfer-test facts)",
+        "",
+        "| Model | AUPRC | AUPRC lift | F1 | Recall@10 | Transfer ratio | Cross − same AUPRC |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for row in outputs.final_table.itertuples(index=False):
+        ratio = ("—" if pd.isna(row.transfer_ratio_mean)
+                 else _pm(row.transfer_ratio_mean, row.transfer_ratio_std, 2))
+        delta = "—" if pd.isna(row.cross_minus_same_auprc_mean) else \
+            f"{row.cross_minus_same_auprc_mean:+.3f}"
+        lines.append(f"| {ROW_TITLES[row.row_name]} | {_pm(row.auprc_mean, row.auprc_std)} | "
+                     f"{row.auprc_lift_mean:.2f} | {_pm(row.f1_mean, row.f1_std)} | "
+                     f"{_pm(row.recall_at_10_mean, row.recall_at_10_std)} | {ratio} | {delta} |")
+    lines += [
+        "",
+        "Context rows are Task 5's 160m results on the 160m test sets: a different population "
+        "with prevalence about 0.54, so compare their AUPRC lift, not raw AUPRC, with the "
+        "410m rows. The prevalence baseline scores every fact with the 410m training "
+        "prevalence; its AUPRC equals the test prevalence and is the meaningful reference. Its "
+        "F1 at threshold 0.5 is uninformative (training prevalence is below 0.5, so nothing is "
+        "flagged) and its recall@k is arbitrary under tied constant scores. "
+        "`task22_metrics_by_seed.csv` has 8 rows per seed: the 7 evaluations above plus a "
+        "prevalence row on the full 410m test set, the reference for the full-test same-model "
+        "rows.",
+        "",
+        "## Same-model 410m",
+        "",
+    ]
+    for model in MODEL_NAMES:
+        full = summary.loc[(model, "410m", "full_test")]
+        part = summary.loc[(model, "410m", "transfer_test")]
+        beats = outputs.comparisons.loc[outputs.comparisons["model"] == model]
+        n_beat = int((beats["same_auprc"] > beats["prevalence_auprc"]).sum())
+        lines.append(
+            f"- {MODEL_TITLES[model]}: full test AUPRC {_pm(full['auprc_mean'], full['auprc_std'])} "
+            f"(lift {full['auprc_lift_mean']:.2f}); transfer test "
+            f"{_pm(part['auprc_mean'], part['auprc_std'])} (lift {part['auprc_lift_mean']:.2f}), "
+            f"above prevalence on {n_beat}/3 seeds.")
+    lines += ["", "## Cross-model transfer (160m → 410m)", ""]
+    for model in MODEL_NAMES:
+        cross = summary.loc[(model, "160m", "transfer_test")]
+        t = transfer.loc[model]
+        lines.append(
+            f"- {MODEL_TITLES[model]}: AUPRC {_pm(cross['auprc_mean'], cross['auprc_std'])} "
+            f"(lift {cross['auprc_lift_mean']:.2f}); cross − same "
+            f"{_pm(t['cross_minus_same_auprc_mean'], t['cross_minus_same_auprc_std'])}; transfer "
+            f"ratio {_pm(t['transfer_ratio_mean'], t['transfer_ratio_std'], 2)}; above prevalence "
+            f"on {int(t['n_seeds_cross_above_prevalence'])}/3 seeds; above the same-model "
+            f"predictor on {int(t['n_seeds_cross_above_same'])}/3 seeds.")
+    verdict = outputs.verdict["overall"]
+    verdict_text = {"supported": "SUPPORTED", "not_supported": "NOT SUPPORTED",
+                    "inconclusive": "INCONCLUSIVE"}[verdict]
+    lines += [
+        "",
+        "## Verdict",
+        "",
+        f"**Transfer: {verdict_text}.** Predeclared rule: transfer is supported only if both "
+        f"Logistic Regression and LightGBM score above the prevalence baseline on all 3 seeds "
+        f"and have mean transfer ratio ≥ {TRANSFER_RATIO_THRESHOLD}, where transfer ratio = "
+        "(cross − prevalence) / (same − prevalence) on the same facts; an undefined ratio "
+        "(same-model not above prevalence) makes the result inconclusive.",
+        "",
+        "## Interpretation",
+        "",
+        interpretation_paragraph(outputs),
+        "",
+        "## Limitations",
+        "",
+        "- Only 3 frozen split seeds; no statistical-significance claim is made.",
+        f"- Strong prevalence shift (about {outputs.prevalence_160m_primary:.2f} for 160m primary "
+        f"vs {outputs.prevalence_410m:.2f} for 410m), which also moves fixed-threshold F1.",
+        "- The 160m models train on 199 facts versus 866 for the 410m models.",
+        "- Cross-model test sets are small (about 160 facts and 25 forgotten per seed).",
+        "- No 410m guessable filter: Task 1's rule needs the model's full pre-update predictions "
+        "on all 13,059 facts, which were not available, so the 410m cohort is all 1,238 "
+        "baseline-correct facts (the analogue of Task 5's `all` population, not its 285).",
+        f"- {GRAPHSAGE_DEFERRAL_STATEMENT}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_task22_outputs(outputs: Task22Outputs, output_dir: Path = RESULTS_DIR) -> dict[str, Path]:
+    """Write exactly the three approved Task 22 artifacts."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    paths = {key: output_dir / name for key, name in TASK22_OUTPUT_NAMES.items()}
+    outputs.records.to_csv(paths["metrics_by_seed"], index=False)
+    outputs.final_table.to_csv(paths["final_table"], index=False)
+    paths["summary_markdown"].write_text(build_summary_markdown(outputs), encoding="utf-8")
+    return paths
+
+
+def interpretation_paragraph(outputs: Task22Outputs) -> str:
+    transfer = outputs.transfer_summary.set_index("model")
+    ratios = {m: transfer.loc[m, "transfer_ratio_mean"] for m in MODEL_NAMES}
+    better = max(MODEL_NAMES, key=lambda m: (-np.inf if np.isnan(ratios[m]) else ratios[m]))
+    if outputs.verdict["overall"] == "supported":
+        return (
+            "The 160m-trained predictors retained, on average, "
+            + " and ".join(f"{ratios[m]:.0%} ({MODEL_TITLES[m]})" for m in MODEL_NAMES)
+            + " of the same-model predictors' AUPRC gain over prevalence on unseen 410m facts, "
+            "so the forgetting-risk signal carries across model sizes. Because individual labels "
+            "barely agree between the models, the transferred signal is likely relation-level "
+            "risk rather than fact-specific forgetting.")
+    if outputs.verdict["overall"] == "inconclusive":
+        return ("The same-model 410m predictor did not beat prevalence on every seed, so the "
+                "transfer ratio is undefined and the cross-model result cannot be judged.")
+    details = outputs.verdict["models"]
+    parts = []
+    for m in MODEL_NAMES:
+        above = details[m]["above_prevalence_all_seeds"]
+        meets = ratios[m] >= TRANSFER_RATIO_THRESHOLD
+        status = ("meets both criteria" if above and meets else
+                  "beats prevalence on every seed but falls short of the ratio threshold"
+                  if above else "does not beat prevalence on every seed")
+        parts.append(f"{MODEL_TITLES[m]} retains {ratios[m]:.0%} of the same-model AUPRC gain "
+                     f"over prevalence on average and {status}")
+    per_seed = outputs.transfer_summary.set_index("model")["transfer_ratio_std"]
+    n_above_same = int(transfer["n_seeds_cross_above_same"].sum())
+    above_same_text = ("no 160m-trained model beat the same-model 410m predictor on any seed"
+                       if n_above_same == 0 else
+                       f"160m-trained models beat the same-model 410m predictor in "
+                       f"{n_above_same} of 6 model-seed comparisons")
+    return (
+        "Forgetting risk is predictable within Pythia-410m, and 160m-trained predictors "
+        "recover part of that signal on unseen 410m facts: " + "; ".join(parts) + ". Because "
+        "the predeclared rule requires both models to pass, transfer is not supported "
+        f"({MODEL_TITLES[better]} transfers better). The per-seed ratios vary widely "
+        f"(SD {per_seed.min():.2f}–{per_seed.max():.2f}), and {above_same_text}. "
+        "Combined with near-zero fact-level label "
+        "agreement (κ ≈ "
+        f"{outputs.overlap['agreement_all_shared']['cohen_kappa']:.3f}), this suggests that "
+        "coarse relation-level risk may generalize across model sizes while which individual "
+        "facts are forgotten does not.")
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Task 22 Commit 1: frozen 410m splits.")
+    parser = argparse.ArgumentParser(description="Task 22: Pythia-410m predictors.")
     parser.add_argument("--write-splits", action="store_true")
+    parser.add_argument("--run-experiment", action="store_true")
     args = parser.parse_args()
     dataset = load_410m_dataset()
     if args.write_splits:
         for seed, path in write_410m_splits(dataset).items():
             print(f"Saved {path}")
+    if args.run_experiment:
+        outputs = run_task22_experiment(dataset)
+        paths = write_task22_outputs(outputs)
+        print(outputs.final_table.to_string(index=False))
+        print(f"Transfer verdict: {outputs.verdict['overall']}")
+        for path in paths.values():
+            print(f"Saved {path}")
+        return
     report = real_overlap_report(dataset_410m=dataset)
     for name, values in report.items():
         print(name, values)
