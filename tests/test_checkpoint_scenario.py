@@ -107,6 +107,39 @@ class CheckpointScenarioTests(unittest.TestCase):
                     expected_fact_count=2,
                 )
 
+    def test_stops_before_late_inference_when_early_checkpoint_has_no_known_facts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            input_path = root / "facts.csv"
+            write_facts(input_path, 2)
+            early_path = root / "early.csv"
+            late_path = root / "late.csv"
+
+            with patch.object(
+                checkpoint_scenario,
+                "evaluate_facts",
+                return_value=[prediction("0", False), prediction("1", False)],
+            ) as evaluate:
+                with self.assertRaisesRegex(ValueError, "answered 0/2 facts correctly"):
+                    checkpoint_scenario.run_checkpoint_scenario(
+                        input_path,
+                        "pythia-160m",
+                        "step1000",
+                        "pythia-160m",
+                        "step143000",
+                        early_path,
+                        root / "early.json",
+                        late_path,
+                        root / "late.json",
+                        root / "labels.csv",
+                        root / "summary.json",
+                        expected_fact_count=2,
+                    )
+
+            self.assertEqual(evaluate.call_count, 1)
+            self.assertTrue(early_path.exists())
+            self.assertFalse(late_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
