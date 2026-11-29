@@ -540,6 +540,459 @@ def evaluate_transfer_rule(per_model: dict[str, dict[str, list[float]]]) -> dict
 
 
 # --------------------------------------------------------------------------
+# Commit 2: same-model and cross-model runners
+# --------------------------------------------------------------------------
+
+TASK5_METRICS_PATH = ROOT / "results" / "task5_metrics_by_seed.csv"
+MODEL_NAMES = TRANSFER_MODELS
+METRIC_NAMES = ("auprc", "f1", "recall_at_1", "recall_at_5", "recall_at_10")
+METRIC_RECORD_COLUMNS = (
+    "seed",
+    "model",
+    "train_labels",
+    "eval_set",
+    "n_train",
+    "n_test",
+    "n_positive",
+    "prevalence",
+    "auprc",
+    "auprc_lift",
+    "f1",
+    "recall_at_1",
+    "recall_at_5",
+    "recall_at_10",
+)
+RECORD_ORDER = (
+    ("prevalence", "prevalence", "full_test"),
+    ("prevalence", "prevalence", "transfer_test"),
+    ("logistic_regression", "410m", "full_test"),
+    ("logistic_regression", "410m", "transfer_test"),
+    ("logistic_regression", "160m", "transfer_test"),
+    ("lightgbm", "410m", "full_test"),
+    ("lightgbm", "410m", "transfer_test"),
+    ("lightgbm", "160m", "transfer_test"),
+)
+COMPARISON_COLUMNS = (
+    "seed",
+    "model",
+    "n_transfer_test",
+    "n_transfer_positive",
+    "same_auprc",
+    "cross_auprc",
+    "prevalence_auprc",
+    "transfer_ratio",
+    "cross_minus_same_auprc",
+    "cross_minus_prevalence_auprc",
+)
+SUMMARY_STATS = ("prevalence", "auprc", "auprc_lift", *METRIC_NAMES[1:])
+TRANSFER_SUMMARY_COLUMNS = (
+    "model",
+    "n_seeds",
+    "transfer_ratio_mean",
+    "transfer_ratio_std",
+    "cross_minus_same_auprc_mean",
+    "cross_minus_same_auprc_std",
+    "cross_minus_prevalence_auprc_mean",
+    "n_seeds_cross_above_prevalence",
+    "n_seeds_cross_above_same",
+)
+FINAL_TABLE_COLUMNS = (
+    "row_name",
+    "row_type",
+    "train_labels",
+    "eval_labels",
+    "eval_set",
+    "n_features",
+    "auprc_mean",
+    "auprc_std",
+    "auprc_lift_mean",
+    "f1_mean",
+    "f1_std",
+    "recall_at_10_mean",
+    "recall_at_10_std",
+    "transfer_ratio_mean",
+    "transfer_ratio_std",
+    "cross_minus_same_auprc_mean",
+)
+PRIMARY_ROWS = (
+    ("pythia410m_prevalence", "prevalence", "prevalence"),
+    ("pythia410m_logistic_regression", "logistic_regression", "410m"),
+    ("pythia410m_lightgbm", "lightgbm", "410m"),
+    ("pythia160m_to_410m_logistic_regression", "logistic_regression", "160m"),
+    ("pythia160m_to_410m_lightgbm", "lightgbm", "160m"),
+)
+CONTEXT_ROWS = (
+    ("pythia160m_task5_logistic_regression", "logistic_regression_full"),
+    ("pythia160m_task5_lightgbm", "lightgbm_full"),
+)
+
+
+def _model_factories(overrides=None):
+    from src.real_label_classifiers import make_lightgbm_classifier, make_logistic_pipeline
+
+    factories = {"logistic_regression": make_logistic_pipeline,
+                 "lightgbm": make_lightgbm_classifier}
+    return factories if overrides is None else overrides
+
+
+def score_metrics(labels, scores) -> dict[str, float]:
+    """Task 5 metric set plus descriptive test prevalence and AUPRC lift."""
+    from src.evaluation_metrics import evaluate_predictions
+
+    labels = np.asarray(labels, dtype=int)
+    scores = np.asarray(scores, dtype=float)
+    if labels.shape != scores.shape or labels.ndim != 1 or len(labels) == 0:
+        raise ValueError("labels and scores must be equal-length non-empty vectors")
+    if not np.isfinite(scores).all() or np.any((scores < 0) | (scores > 1)):
+        raise ValueError("scores must be finite probabilities in [0, 1]")
+    metrics = evaluate_predictions(labels, scores, threshold=0.5, k_values=(1, 5, 10))
+    prevalence = float(labels.mean())
+    return {
+        "n_test": int(len(labels)),
+        "n_positive": int(labels.sum()),
+        "prevalence": prevalence,
+        "auprc": metrics["auprc"],
+        "auprc_lift": metrics["auprc"] / prevalence,
+        "f1": metrics["f1"],
+        "recall_at_1": metrics["recall_at_k"][1],
+        "recall_at_5": metrics["recall_at_k"][5],
+        "recall_at_10": metrics["recall_at_k"][10],
+    }
+
+
+def predict_risk(model, features: pd.DataFrame) -> np.ndarray:
+    probabilities = np.asarray(model.predict_proba(features), dtype=float)
+    positive = np.flatnonzero(np.asarray(model.classes_) == 1)
+    if len(positive) != 1 or probabilities.shape[0] != len(features):
+        raise ValueError("model must return one forgotten-class probability per row")
+    scores = probabilities[:, positive[0]]
+    if not np.isfinite(scores).all() or np.any((scores < 0) | (scores > 1)):
+        raise ValueError("predicted probabilities must be finite in [0, 1]")
+    return scores
+
+
+@dataclass(frozen=True)
+class SameModelResult:
+    model: object
+    model_name: str
+    seed: int
+    split: Split410m
+    train_prevalence: float
+    test_labels: np.ndarray
+    test_scores: np.ndarray
+    metrics: dict[str, float]
+
+
+def run_same_model(
+    dataset: pd.DataFrame,
+    seed: int,
+    model_name: str,
+    *,
+    splits_dir: Path = SPLITS_410M_DIR,
+    model_factories=None,
+) -> SameModelResult:
+    """Fit on the frozen 410m train partition; score the full 410m test partition only."""
+    from src.real_label_classifiers import fit_predict_test_scores
+
+    factories = _model_factories(model_factories)
+    if model_name not in MODEL_NAMES:
+        raise ValueError(f"model_name must be one of {MODEL_NAMES}")
+    split = load_410m_split(dataset, seed, splits_dir)
+    features = select_predictors(dataset)
+    labels = dataset[TARGET_410M].to_numpy(dtype=int)
+    model = factories[model_name](seed)
+    scores = fit_predict_test_scores(model, features, labels, split.indices)
+    test_labels = labels[split.indices.test]
+    return SameModelResult(
+        model=model, model_name=model_name, seed=seed, split=split,
+        train_prevalence=float(labels[split.indices.train].mean()),
+        test_labels=test_labels, test_scores=scores,
+        metrics=score_metrics(test_labels, scores),
+    )
+
+
+def prevalence_scores(train_labels, n_rows: int) -> np.ndarray:
+    """Constant risk equal to TRAINING prevalence (never test prevalence)."""
+    from src.real_label_classifiers import prevalence_test_scores
+
+    return prevalence_test_scores(np.asarray(train_labels, dtype=int), n_rows)
+
+
+@dataclass(frozen=True)
+class SourceModel160m:
+    model: object
+    model_name: str
+    seed: int
+    train_ids: np.ndarray
+    task5_record: dict[str, object]
+
+
+def fit_160m_model(
+    seed: int,
+    model_name: str,
+    *,
+    dataset_160m: pd.DataFrame | None = None,
+    splits_dir: Path = SPLITS_160M_KNOWN_DIR,
+    model_factories=None,
+) -> SourceModel160m:
+    """Task 5 primary model: 285 known facts, frozen 199-fact train partition, 160m labels."""
+    from src.real_label_classifiers import (
+        evaluate_test_scores,
+        fit_predict_test_scores,
+        load_frozen_split,
+        select_population,
+        select_predictor_features,
+    )
+
+    factories = _model_factories(model_factories)
+    if model_name not in MODEL_NAMES:
+        raise ValueError(f"model_name must be one of {MODEL_NAMES}")
+    dataset_160m = load_frozen_dataset(REAL_DATASET_160M_PATH) if dataset_160m is None \
+        else dataset_160m
+    known = select_population(dataset_160m, "known")
+    split = load_frozen_split(dataset_160m, "known", seed, splits_dir=Path(splits_dir).parent)
+    labels = known[TARGET_160M].to_numpy(dtype=int)
+    model = factories[model_name](seed)
+    scores = fit_predict_test_scores(model, select_predictor_features(known), labels, split)
+    metrics = evaluate_test_scores(labels, split, scores)
+    record = {
+        "model": model_name, "feature_set": "original", "seed": seed,
+        "n_train": len(split.train), "n_validation": len(split.validation),
+        "n_test": len(split.test), **metrics,
+    }
+    return SourceModel160m(model, model_name, seed, known["id"].to_numpy()[split.train], record)
+
+
+def check_160m_reproduction(
+    sources: list[SourceModel160m], task5_metrics: pd.DataFrame | None = None
+) -> None:
+    """Raise unless refitted 160m models reproduce committed Task 5 frozen-test metrics."""
+    from src.final_predictors import compare_with_task5_baseline, task5_baseline_from_frame
+
+    task5_metrics = pd.read_csv(TASK5_METRICS_PATH) if task5_metrics is None else task5_metrics
+    rerun = pd.DataFrame([source.task5_record for source in sources])
+    compare_with_task5_baseline(rerun, task5_baseline_from_frame(task5_metrics))
+
+
+def _record(seed, model, train_labels, eval_set, n_train, metrics) -> dict[str, object]:
+    return {"seed": seed, "model": model, "train_labels": train_labels,
+            "eval_set": eval_set, "n_train": n_train,
+            **{k: metrics[k] for k in METRIC_RECORD_COLUMNS[5:]}}
+
+
+@dataclass
+class SeedRun:
+    seed: int
+    records: list[dict[str, object]]
+    comparisons: list[dict[str, object]]
+    transfer: TransferTestSet
+    same_models: dict[str, SameModelResult]
+    sources: dict[str, SourceModel160m]
+
+
+def run_seed(
+    dataset: pd.DataFrame,
+    seed: int,
+    *,
+    dataset_160m: pd.DataFrame | None = None,
+    splits_410m_dir: Path = SPLITS_410M_DIR,
+    splits_160m_dir: Path = SPLITS_160M_KNOWN_DIR,
+    model_factories=None,
+) -> SeedRun:
+    """All Task 22 evaluations for one seed: A full, B/C/D on identical transfer rows."""
+    transfer = build_transfer_test(dataset, seed, splits_410m_dir=splits_410m_dir,
+                                   splits_160m_dir=splits_160m_dir)
+    features = select_predictors(dataset)
+    transfer_features = features.iloc[transfer.row_indices]
+    records, comparisons, same_models, sources = [], [], {}, {}
+
+    split = load_410m_split(dataset, seed, splits_410m_dir)
+    labels = dataset[TARGET_410M].to_numpy(dtype=int)
+    train_labels = labels[split.indices.train]
+    full_test_labels = labels[split.indices.test]
+    n_train_410m = len(split.indices.train)
+    prevalence_full = score_metrics(full_test_labels,
+                                    prevalence_scores(train_labels, len(full_test_labels)))
+    prevalence_transfer = score_metrics(transfer.labels,
+                                        prevalence_scores(train_labels, len(transfer.labels)))
+    records += [
+        _record(seed, "prevalence", "prevalence", "full_test", n_train_410m, prevalence_full),
+        _record(seed, "prevalence", "prevalence", "transfer_test", n_train_410m,
+                prevalence_transfer),
+    ]
+
+    for model_name in MODEL_NAMES:
+        same = run_same_model(dataset, seed, model_name, splits_dir=splits_410m_dir,
+                              model_factories=model_factories)
+        source = fit_160m_model(seed, model_name, dataset_160m=dataset_160m,
+                                splits_dir=splits_160m_dir, model_factories=model_factories)
+        if set(source.train_ids) & set(transfer.ids):
+            raise ValueError("160m training facts overlap the transfer test set")
+        same_transfer = score_metrics(transfer.labels, predict_risk(same.model, transfer_features))
+        cross_transfer = score_metrics(transfer.labels,
+                                       predict_risk(source.model, transfer_features))
+        records += [
+            _record(seed, model_name, "410m", "full_test", n_train_410m, same.metrics),
+            _record(seed, model_name, "410m", "transfer_test", n_train_410m, same_transfer),
+            _record(seed, model_name, "160m", "transfer_test", len(source.train_ids),
+                    cross_transfer),
+        ]
+        same_auprc, cross_auprc = same_transfer["auprc"], cross_transfer["auprc"]
+        base_auprc = prevalence_transfer["auprc"]
+        comparisons.append({
+            "seed": seed, "model": model_name,
+            "n_transfer_test": transfer.n_transfer_test,
+            "n_transfer_positive": transfer.n_transfer_positive,
+            "same_auprc": same_auprc, "cross_auprc": cross_auprc,
+            "prevalence_auprc": base_auprc,
+            "transfer_ratio": transfer_ratio(cross_auprc, same_auprc, base_auprc),
+            "cross_minus_same_auprc": cross_auprc - same_auprc,
+            "cross_minus_prevalence_auprc": cross_auprc - base_auprc,
+        })
+        same_models[model_name], sources[model_name] = same, source
+    return SeedRun(seed, records, comparisons, transfer, same_models, sources)
+
+
+def records_frame(records) -> pd.DataFrame:
+    frame = pd.DataFrame(records, columns=METRIC_RECORD_COLUMNS)
+    order = {key: index for index, key in enumerate(RECORD_ORDER)}
+    frame["_order"] = [order[(m, t, e)] for m, t, e in
+                       zip(frame["model"], frame["train_labels"], frame["eval_set"])]
+    return (frame.sort_values(["_order", "seed"], kind="stable").drop(columns="_order")
+            .reset_index(drop=True))
+
+
+def comparisons_frame(comparisons) -> pd.DataFrame:
+    frame = pd.DataFrame(comparisons, columns=COMPARISON_COLUMNS)
+    frame["_order"] = frame["model"].map({m: i for i, m in enumerate(MODEL_NAMES)})
+    return (frame.sort_values(["_order", "seed"], kind="stable").drop(columns="_order")
+            .reset_index(drop=True))
+
+
+# ---- aggregation -----------------------------------------------------------
+
+
+def _sd(values) -> float:
+    values = np.asarray(values, dtype=float)
+    return float(np.std(values, ddof=1)) if len(values) > 1 else float("nan")
+
+
+def aggregate_metrics(records: pd.DataFrame) -> pd.DataFrame:
+    """Mean and sample SD (ddof=1) per model/train_labels/eval_set across seeds."""
+    keys = ["model", "train_labels", "eval_set"]
+    if records.duplicated([*keys, "seed"]).any():
+        raise ValueError("metric records contain duplicate seed rows")
+    rows = []
+    for key, group in records.groupby(keys, sort=False):
+        row = dict(zip(keys, key))
+        row["n_seeds"] = int(group["seed"].nunique())
+        for stat in SUMMARY_STATS:
+            row[f"{stat}_mean"] = float(group[stat].mean())
+            row[f"{stat}_std"] = _sd(group[stat])
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def aggregate_transfer(comparisons: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for model_name in MODEL_NAMES:
+        group = comparisons.loc[comparisons["model"] == model_name]
+        if group.empty:
+            raise ValueError(f"no transfer comparisons for {model_name}")
+        ratios = group["transfer_ratio"].to_numpy(dtype=float)
+        defined = not np.isnan(ratios).any()
+        rows.append({
+            "model": model_name,
+            "n_seeds": int(group["seed"].nunique()),
+            "transfer_ratio_mean": float(ratios.mean()) if defined else float("nan"),
+            "transfer_ratio_std": _sd(ratios) if defined else float("nan"),
+            "cross_minus_same_auprc_mean": float(group["cross_minus_same_auprc"].mean()),
+            "cross_minus_same_auprc_std": _sd(group["cross_minus_same_auprc"]),
+            "cross_minus_prevalence_auprc_mean":
+                float(group["cross_minus_prevalence_auprc"].mean()),
+            "n_seeds_cross_above_prevalence":
+                int((group["cross_auprc"] > group["prevalence_auprc"]).sum()),
+            "n_seeds_cross_above_same": int((group["cross_auprc"] > group["same_auprc"]).sum()),
+        })
+    return pd.DataFrame(rows, columns=TRANSFER_SUMMARY_COLUMNS)
+
+
+def transfer_verdict(comparisons: pd.DataFrame) -> dict[str, object]:
+    """Apply the predeclared rule to per-seed transfer-test AUPRCs."""
+    per_model = {}
+    for model_name in MODEL_NAMES:
+        group = comparisons.loc[comparisons["model"] == model_name].sort_values("seed")
+        if list(group["seed"]) != list(SEEDS):
+            raise ValueError(f"{model_name} comparisons must cover seeds {SEEDS}")
+        per_model[model_name] = {"cross": group["cross_auprc"].tolist(),
+                                 "same": group["same_auprc"].tolist(),
+                                 "prevalence": group["prevalence_auprc"].tolist()}
+    return evaluate_transfer_rule(per_model)
+
+
+# ---- final table -----------------------------------------------------------
+
+
+def task5_context_rows(task5_metrics: pd.DataFrame) -> list[dict[str, object]]:
+    """Committed Task 5 160m frozen-test results (a different evaluation population).
+
+    The Task 5 prevalence model's AUPRC equals each seed's test prevalence, so it
+    gives the per-seed denominator for AUPRC lift.
+    """
+    known = task5_metrics.loc[task5_metrics["population"] == "known"].set_index(["model", "seed"])
+    rows = []
+    for row_name, task5_model in CONTEXT_ROWS:
+        values = known.loc[task5_model].sort_index()
+        prevalence = known.loc["prevalence"].sort_index()["auprc"]
+        rows.append({
+            "row_name": row_name, "row_type": "context_different_population",
+            "train_labels": "160m", "eval_labels": "160m", "eval_set": "task5_160m_test",
+            "n_features": len(PREDICTORS),
+            "auprc_mean": float(values["auprc"].mean()), "auprc_std": _sd(values["auprc"]),
+            "auprc_lift_mean": float((values["auprc"] / prevalence).mean()),
+            "f1_mean": float(values["f1"].mean()), "f1_std": _sd(values["f1"]),
+            "recall_at_10_mean": float(values["recall_at_10"].mean()),
+            "recall_at_10_std": _sd(values["recall_at_10"]),
+            "transfer_ratio_mean": np.nan, "transfer_ratio_std": np.nan,
+            "cross_minus_same_auprc_mean": np.nan,
+        })
+    return rows
+
+
+def build_final_table(
+    metric_summary: pd.DataFrame,
+    transfer_summary: pd.DataFrame,
+    task5_metrics: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Five primary rows, all on transfer_test facts; optional Task 5 context rows."""
+    indexed = metric_summary.set_index(["model", "train_labels", "eval_set"])
+    transfer = transfer_summary.set_index("model")
+    rows = []
+    for row_name, model, train_labels in PRIMARY_ROWS:
+        stats = indexed.loc[(model, train_labels, "transfer_test")]
+        is_cross = train_labels == "160m"
+        rows.append({
+            "row_name": row_name, "row_type": "primary", "train_labels": train_labels,
+            "eval_labels": "410m", "eval_set": "transfer_test",
+            "n_features": 0 if model == "prevalence" else len(PREDICTORS),
+            "auprc_mean": stats["auprc_mean"], "auprc_std": stats["auprc_std"],
+            "auprc_lift_mean": stats["auprc_lift_mean"],
+            "f1_mean": stats["f1_mean"], "f1_std": stats["f1_std"],
+            "recall_at_10_mean": stats["recall_at_10_mean"],
+            "recall_at_10_std": stats["recall_at_10_std"],
+            "transfer_ratio_mean": transfer.loc[model, "transfer_ratio_mean"] if is_cross
+            else np.nan,
+            "transfer_ratio_std": transfer.loc[model, "transfer_ratio_std"] if is_cross
+            else np.nan,
+            "cross_minus_same_auprc_mean":
+                transfer.loc[model, "cross_minus_same_auprc_mean"] if is_cross else np.nan,
+        })
+    if task5_metrics is not None:
+        rows += task5_context_rows(task5_metrics)
+    return pd.DataFrame(rows, columns=FINAL_TABLE_COLUMNS)
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
