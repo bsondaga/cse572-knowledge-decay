@@ -28,3 +28,9 @@
 - Subject popularity is NOT a significant predictor (p >= 0.05) in 1 of 2 runs (rho from +0.03 to +0.12).
 - Graph degree is a significant positive predictor in 2 of 2 runs (rho from +0.20 to +0.20).
 - "Popularity doesn't predict forgetting" is NOT stable across runs.
+
+## Interpretation
+
+- Subject popularity is not a significant predictor in the controlled-update run, but it is significant in the checkpoint-scenario run.
+- Object popularity and graph degree are significant positive predictors in both runs.
+- The popularity result is therefore not stable across update scenarios, while graph degree remains consistently associated with forgetting.
