@@ -84,3 +84,59 @@ def test_committed_enriched_file():
     assert enriched["id"].tolist() == labels["id"].tolist()
     base = pd.read_csv(FROZEN / "real_dataset.csv")
     pd.testing.assert_frame_equal(enriched[base.columns], base)
+
+
+def test_confidence_does_not_pull_in_outcome_columns():
+    base, clean = tables()
+    pre = pd.DataFrame({"id": base["id"], "confidence": -0.5, "post_update_exact_match": 0,
+                        "label": "forgotten", "forgotten_lr1e5": 1, "baseline_exact_match": 1})
+    out = enrich(base, clean, pre)
+    assert "confidence" in out.columns
+    for leaked in ("post_update_exact_match", "label", "baseline_exact_match"):
+        assert leaked not in out.columns
+    assert (out["forgotten_lr1e5"] == base["forgotten_lr1e5"]).all()
+
+
+def test_confidence_with_missing_id_is_left_missing_not_filled():
+    base, clean = tables()
+    pre = pd.DataFrame({"id": base["id"].iloc[1:], "confidence": -0.5})
+    out = enrich(base, clean, pre)
+    assert out["confidence"].isna().sum() == 1
+
+
+@pytest.mark.skipif(not (FROZEN / "real_dataset_enriched.csv").exists(),
+                    reason="enriched file not present")
+def test_committed_enriched_file_has_clean_confidence():
+    enriched = pd.read_csv(FROZEN / "real_dataset_enriched.csv")
+    assert "confidence" in enriched.columns
+    assert enriched.shape == (929, 46)
+    assert not enriched["confidence"].isna().any()
+    assert (enriched["confidence"] <= 0).all()
+    assert enriched["id"].is_unique
+    assert "confidence" not in {"forgotten_lr1e5", "forgotten_default", "guessable"}
+
+
+@pytest.mark.skipif(not (FROZEN / "pre_update_confidence.csv").exists(),
+                    reason="confidence file not present")
+def test_pre_update_confidence_file_matches_labels():
+    conf = pd.read_csv(FROZEN / "pre_update_confidence.csv")
+    labels = pd.read_csv(FROZEN / "labels.csv")
+    assert list(conf.columns) == ["id", "confidence", "rerun_correct"]
+    assert conf["id"].tolist() == labels["id"].tolist()
+    assert not conf["confidence"].isna().any()
+    assert (conf["confidence"] <= 0).all()
+    flagged = conf.loc[~conf["rerun_correct"].astype(bool), "id"].tolist()
+    assert flagged == [6503286]
+
+
+@pytest.mark.skipif(not (FROZEN / "pre_update_confidence.csv").exists()
+                    or not (FROZEN / "real_dataset_enriched.csv").exists(),
+                    reason="frozen files not present")
+def test_enriched_confidence_equals_frozen_confidence_and_is_not_label_derived():
+    enriched = pd.read_csv(FROZEN / "real_dataset_enriched.csv")
+    conf = pd.read_csv(FROZEN / "pre_update_confidence.csv")
+    assert enriched["id"].tolist() == conf["id"].tolist()
+    assert (enriched["confidence"].to_numpy() == conf["confidence"].to_numpy()).all()
+    for outcome in ("forgotten_lr1e5", "forgotten_default"):
+        assert not (enriched["confidence"] == enriched[outcome]).all()
+    assert not any(c.startswith("post_update") or c == "label" for c in enriched.columns)
