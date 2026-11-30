@@ -67,6 +67,19 @@ Correlations and missing-value counts are in `results/feature_enrichment_stats.m
 Splits are stratified on `forgotten_lr1e5` and relation; rare relations are merged into "other".
 Load them with `load_real_dataset()` and `load_split(seed, population)` from `src/make_real_dataset.py`.
 
+## Task 24
+
+Mention-count proxy and feature ablation. Counts how often each fact's subject and object appear in the
+`NeelNanda/pile-10k` Pile sample (not Pythia's real training counts), then runs a cumulative LightGBM
+ablation on the 285 known facts with the frozen splits.
+
+```
+python src/mention_counts.py      # downloads pile-10k; or pass --corpus-path file.jsonl
+python src/task24_ablation.py
+```
+
+Outputs: `results/frozen/mention_counts.csv`, `results/task24_ablation.csv`, `results/task24_ablation.md`.
+
 ## Pythia / PopQA smoke test
 
 Run the deterministic 200-question Pythia-160m evaluation from the repository root:
