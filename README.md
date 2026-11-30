@@ -263,7 +263,18 @@ python src/compare_label_sets.py --tag checkpoint_scenario --apriori \
     --title 'Task 18: controlled update vs Pythia checkpoint scenario' \
     controlled=data/processed/forgetting_labels_lr1e-5.csv \
     checkpoint=results/frozen/labels_pythia160m_checkpoints.csv
+
+# Task 25: Pythia-160m versus Pythia-410m
+python src/compare_label_sets.py --tag cross_models --apriori \
+    --title 'Task 25: Pythia cross-model comparison' \
+    pythia160m=results/frozen/labels_pythia160m_checkpoints.csv \
+    pythia410m=results/frozen/labels_pythia410m.csv
 ```
+
+The OLMo condition is unavailable because Task 23 concluded that OLMo weights
+could not be downloaded or evaluated in the available environment. Task 25
+therefore reports the completed Pythia comparison and explicitly marks OLMo as
+deferred instead of fabricating results.
 
 Outputs: `results/compare_<tag>_runs.csv` (one row per run),
 `compare_<tag>_summary.csv` (mean, SD, min and max) and `compare_<tag>.md`
