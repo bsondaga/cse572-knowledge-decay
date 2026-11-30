@@ -1,0 +1,4 @@
+condition,seed,targets,rehearsal_facts,target_overlap,successful_attacks,retained_answers,other_incorrect,attack_success_rate,true_answer_retention,attack_reduction_pp,retention_change_pp
+attack,0,20,0,0,2,6,12,0.1,0.3,0.0,0.0
+random_defense,0,20,28,2,1,12,7,0.05,0.6,5.0,30.0
+risk_based_defense,0,20,28,4,0,5,15,0.0,0.25,10.0,-4.999999999999999
