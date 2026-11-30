@@ -159,6 +159,21 @@ environment. Install the project requirements in a compatible Python
 environment, run the commands above in order, and the pipeline will produce the
 CSV; the label-generation logic is covered by dependency-free unit tests.
 
+## Task 19
+
+Builds every final table and figure for the report from the existing files in `results/`, then
+checks the numbers quoted in the READMEs and `results/*.md` against the CSV/JSON files.
+
+```
+python src/aggregate_results.py
+```
+
+Output goes to `results/final/`: `tables/` (CSV and Markdown), `figures/` (PNG, 300 dpi),
+`numbers_for_report.md`, `consistency_report.md` and `MISSING.md` (inputs that do not exist yet,
+which are skipped, not invented). The command exits non-zero if a printed number differs from its
+source file; `--strict` also fails on cross-file warnings and `--no-check` skips the check. Run the
+check alone with `python src/check_report_numbers.py`.
+
 ## Task 9: Relation-controlled analysis
 
 Tests whether relation type hides the popularity effect on forgetting. It runs
