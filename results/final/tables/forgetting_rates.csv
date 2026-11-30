@@ -1,0 +1,5 @@
+update,learning_rate,population,n_facts,forgotten,forgetting_rate
+Default update,5e-5,all known (929),929,864,0.930032292787944
+Default update,5e-5,non-guessable (285),285,279,0.9789473684210527
+Small update,1e-5,all known (929),929,362,0.38966630785791173
+Small update,1e-5,non-guessable (285),285,153,0.5368421052631579
