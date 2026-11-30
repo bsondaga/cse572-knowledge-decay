@@ -1,6 +1,6 @@
 # Consistency check
 
-Compared 660 printed numbers with values recomputed from the CSV/JSON files (tolerance 0.001, or half of the last printed digit when that is larger).
+Compared 661 printed numbers with values recomputed from the CSV/JSON files (tolerance 0.001, or half of the last printed digit when that is larger).
 
 ## Mismatches (0)
 

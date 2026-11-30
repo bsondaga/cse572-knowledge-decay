@@ -45,3 +45,8 @@ Every value is recomputed from the file in the last column.
 | AUPRC, pythia160m_task5_lightgbm | 0.781 ± 0.093 (lift 1.48) | `results/task22_final_table.csv` |
 | Known facts and forgetting rate (pythia410m) | 1238 facts, 14.2% | `results/frozen/pythia410m_summary.json` |
 | Known facts and forgetting rate (pythia160m_checkpoint) | 875 facts, 25.6% | `results/frozen/pythia160m_checkpoint_summary.json` |
+| AUPRC, feature ablation, popularity | 0.697 ± 0.095 | `results/task24_ablation.csv` |
+| AUPRC, feature ablation, + graph | 0.654 ± 0.036 | `results/task24_ablation.csv` |
+| AUPRC, feature ablation, + relation one-hots | 0.709 ± 0.062 | `results/task24_ablation.csv` |
+| AUPRC, feature ablation, + mention counts | 0.682 ± 0.030 | `results/task24_ablation.csv` |
+| AUPRC, feature ablation, prevalence baseline | 0.527 ± 0.013 | `results/task24_ablation.csv` |
