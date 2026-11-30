@@ -64,6 +64,20 @@ python src/enrich_features.py
 
 Correlations and missing-value counts are in `results/feature_enrichment_stats.md`.
 
+`confidence` is the Pythia-160m mean token log-probability of the answer before the update.
+The committed copy is `results/frozen/pre_update_confidence.csv` (`id`, `confidence`, `rerun_correct`,
+929 known facts), so nobody has to rerun the model. To rebuild the enriched file from it (needs
+`data/processed/popqa_clean.csv`; the model is not run):
+
+```
+python src/enrich_features.py --pre results/frozen/pre_update_confidence.csv
+```
+
+To recompute confidence from scratch (about 90 minutes on CPU):
+`python src/pre_update_inference.py --output data/processed/pre_update_results_confidence.csv`.
+
+Confidence was recomputed on 29 Nov 2026 with the default settings (batch 20, 16 new tokens). The rerun is not bit-identical to the run that produced the frozen labels: 928 of the 929 known facts reproduce as correct, and fact 6503286 gets its confidence from an incorrect rerun answer ("England" instead of "United States"). 22 of the 13,059 predictions changed text between runs, probably due to small floating-point differences. The row is kept and flagged in results/frozen/pre_update_confidence.csv (rerun_correct = false) so a sensitivity check can exclude it.
+
 Splits are stratified on `forgotten_lr1e5` and relation; rare relations are merged into "other".
 Load them with `load_real_dataset()` and `load_split(seed, population)` from `src/make_real_dataset.py`.
 

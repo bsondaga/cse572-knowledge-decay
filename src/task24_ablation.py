@@ -163,6 +163,11 @@ def main() -> None:
     if dataset[list(MENTION_COLUMNS)].isna().any().any():
         raise ValueError("mention counts are missing for some facts")
     enriched_cols = set(pd.read_csv(args.enriched, nrows=0).columns) if args.enriched.exists() else set()
+    if "confidence" in enriched_cols:
+        conf = pd.read_csv(args.enriched, usecols=["id", "confidence"])
+        dataset = dataset.merge(conf, on="id", how="left", validate="one_to_one")
+        if dataset["confidence"].isna().any():
+            raise ValueError("confidence is missing for some facts")
     steps, notes = feature_groups(enriched_cols)
     per_seed = run_ablation(dataset, steps, args.splits_dir)
     summary = summarize(per_seed)
