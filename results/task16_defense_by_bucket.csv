@@ -1,0 +1,13 @@
+condition,pop_bucket,targets,attack_success_rate,true_answer_retention
+attack,0,5,0.0,0.4
+attack,1,5,0.0,0.4
+attack,2,5,0.4,0.2
+attack,3,5,0.0,0.2
+random_defense,0,5,0.0,1.0
+random_defense,1,5,0.0,0.6
+random_defense,2,5,0.0,0.4
+random_defense,3,5,0.2,0.4
+risk_based_defense,0,5,0.0,0.2
+risk_based_defense,1,5,0.0,0.2
+risk_based_defense,2,5,0.0,0.2
+risk_based_defense,3,5,0.0,0.4
