@@ -1,44 +1,32 @@
-\# Task 23: OLMo-1B Feasibility Assessment
+# Task 23: OLMo-1B Feasibility Assessment
 
-
-
-\## Objective
-
-
+## Objective
 
 Assess the feasibility of extending the knowledge decay
 
 experiments to OLMo-1B for cross-model validation.
 
+## Hardware Environment
 
+- Operating system: Windows
 
-\## Hardware Environment
+- Total RAM: 15.35 GiB
 
+- Available RAM at assessment: 3.75 GiB
 
+- Available disk space: 516.94 GiB
 
-\- Operating system: Windows
+- PyTorch CPU threads: 8
 
-\- Total RAM: 15.35 GiB
+- CUDA availability: False
 
-\- Available RAM at assessment: 3.75 GiB
+- Python: 3.11.9
 
-\- Available disk space: 516.94 GiB
+- PyTorch: 2.15.0+cpu
 
-\- PyTorch CPU threads: 8
+- Transformers: 4.44.2
 
-\- CUDA availability: False
-
-\- Python: 3.11.9
-
-\- PyTorch: 2.15.0+cpu
-
-\- Transformers: 4.44.2
-
-
-
-\## Compatibility Assessment
-
-
+## Compatibility Assessment
 
 The OLMo architecture is available in the installed
 
@@ -46,25 +34,17 @@ Transformers environment. Imports of OlmoConfig and
 
 OlmoForCausalLM completed successfully.
 
-
-
-The existing pre\_update\_inference.py pipeline supports
+The existing pre_update_inference.py pipeline supports
 
 configurable model names, checkpoint revisions, batch
 
 sizes, exact-match evaluation, and confidence scoring.
 
-
-
 However, the pipeline explicitly converts model weights
 
 to FP32.
 
-
-
-\## Resource Assessment
-
-
+## Resource Assessment
 
 A nominal one-billion-parameter model requires approximately
 
@@ -72,63 +52,43 @@ A nominal one-billion-parameter model requires approximately
 
 temporary allocations, and other runtime overhead.
 
-
-
 Only 3.75 GiB of RAM was available during the assessment.
 
 The environment also lacks CUDA acceleration.
-
-
 
 Full-model fine-tuning would require substantially more
 
 memory for gradients, optimizer states, and activations.
 
-
-
 Available disk space is sufficient and is not the primary
 
 constraint.
 
+## Decision
 
+- Architecture compatibility: GO
 
-\## Decision
+- Existing FP32 inference pipeline: NO-GO under current
 
+  available-memory conditions
 
+- Full-model fine-tuning: NO-GO on current hardware
 
-\- Architecture compatibility: GO
+- Reduced-memory inference: Not evaluated
 
-\- Existing FP32 inference pipeline: NO-GO under current
+- Cross-model forgetting evaluation: Deferred
 
-&#x20; available-memory conditions
-
-\- Full-model fine-tuning: NO-GO on current hardware
-
-\- Reduced-memory inference: Not evaluated
-
-\- Cross-model forgetting evaluation: Deferred
-
-
-
-\## Experimental Status
-
-
+## Experimental Status
 
 OLMo model weights were not downloaded or loaded.
 
 No OLMo inference or fine-tuning experiments were conducted.
 
-
-
 Consequently, no OLMo accuracy, forgetting rate, runtime,
 
 or cross-model comparison metrics are reported.
 
-
-
-\## Impact on Downstream Tasks
-
-
+## Impact on Downstream Tasks
 
 The cross-model comparison should use available completed
 
@@ -138,29 +98,21 @@ an unavailable experimental condition rather than assigned
 
 estimated or fabricated results.
 
+## Future Work
 
+- Evaluate OLMo using a GPU-enabled environment.
 
-\## Future Work
+- Verify the intended model and checkpoint revisions.
 
+- Benchmark inference using a small PopQA subset.
 
+- Investigate reduced-precision or quantized inference.
 
-\- Evaluate OLMo using a GPU-enabled environment.
+- Generate model-specific forgetting labels.
 
-\- Verify the intended model and checkpoint revisions.
+- Compare completed results using compare_label_sets.py.
 
-\- Benchmark inference using a small PopQA subset.
-
-\- Investigate reduced-precision or quantized inference.
-
-\- Generate model-specific forgetting labels.
-
-\- Compare completed results using compare\_label\_sets.py.
-
-
-
-\## Limitations
-
-
+## Limitations
 
 This assessment is based on observed hardware availability,
 
@@ -168,11 +120,8 @@ software compatibility checks, and theoretical memory
 
 requirements rather than an actual OLMo runtime benchmark.
 
-
-
 Available RAM may change after closing other applications.
 
 The decision does not establish that OLMo is universally
 
 infeasible on CPU hardware.
-
