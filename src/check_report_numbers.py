@@ -11,6 +11,8 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 TOL = 0.001
+DEFENSE_LABELS = {"attack": "no defense", "random_defense": "random rehearsal",
+                   "risk_based_defense": "risk-based rehearsal"}
 NUM_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?%?", re.I)
 
 
@@ -194,7 +196,8 @@ def check_relation_controlled(c: Checker) -> None:
 
 COMPARE_FILES = [("seeds", "compare_seeds"), ("all-facts seeds", "compare_seeds_all_facts"),
                  ("pilot updates", "compare_pilot_updates"),
-                 ("checkpoint scenario", "compare_checkpoint_scenario")]
+                 ("checkpoint scenario", "compare_checkpoint_scenario"),
+                 ("cross models", "compare_cross_models")]
 
 
 def check_compare(c: Checker) -> None:
@@ -298,6 +301,71 @@ def check_counts(c: Checker) -> None:
                     c.mismatches.append(Mismatch(rel, what, str(value), "one of " + str(sorted(valid))))
 
 
+def check_defense(c: Checker) -> None:
+    src, csv_rel = "results/task16_defense.md", "results/task16_defense_summary.csv"
+    if not c.exists(src, csv_rel):
+        return
+    found = find_table(c.text(src), ["Condition", "Attack success", "True-answer retention"])
+    if not found:
+        return
+    csv = c.csv(csv_rel).set_index("condition")
+    names = {"No defense": "attack", "Random rehearsal": "random_defense",
+             "Risk-based rehearsal": "risk_based_defense"}
+    for row in found[1]:
+        key = names.get(row[0])
+        if key not in csv.index:
+            continue
+        r = csv.loc[key]
+        c.compare(src, f"{row[0]} attack success", numbers_in(row[1])[0], r["attack_success_rate"])
+        c.compare(src, f"{row[0]} true-answer retention", numbers_in(row[2])[0], r["true_answer_retention"])
+        if len(found[0]) > 3 and len(row) > 3:
+            c.compare(src, f"{row[0]} other incorrect", numbers_in(row[3])[0], r["other_incorrect"] / r["targets"])
+
+
+def check_olmo(c: Checker) -> None:
+    src, js = "results/task23_olmo_feasibility.md", "results/task23_olmo_feasibility.json"
+    if not c.exists(src, js):
+        return
+    j = json.loads((c.root / js).read_text(encoding="utf-8"))
+    text = c.text(src)
+    for label, key in (("Total RAM", "total_ram_gib"), ("Available RAM at assessment", "available_ram_gib"),
+                       ("Available disk space", "free_disk_gib")):
+        m = re.search(rf"{label}: ([\d.]+) GiB", text)
+        if m:
+            c.compare(src, label, m.group(1), j[key])
+    m = re.search(r"approximately ([\d.]+) GiB for FP32", text)
+    if m:
+        c.compare(src, "FP32 weight size", m.group(1), j["estimated_fp32_weight_gib"])
+    m = re.search(r"Only ([\d.]+) GiB of RAM was available", text)
+    if m:
+        c.compare(src, "RAM available (resource text)", m.group(1), j["available_ram_gib"])
+    for key, text_key in (("fp32_inference_decision", "NO-GO"), ("full_finetuning_decision", "NO-GO")):
+        c.compared += 1
+        if not str(j[key]).startswith(text_key) or text_key not in text:
+            c.mismatches.append(Mismatch(src, key, text_key, str(j[key])))
+
+
+def check_cross_models_text(c: Checker) -> None:
+    src, csv_rel = "results/compare_cross_models.md", "results/compare_cross_models_runs.csv"
+    if not c.exists(src, csv_rel):
+        return
+    runs = c.csv(csv_rel).set_index("run")
+    pair = r"\u03c1 = ([+-]?[\d.]+), p = ([\d.e-]+)"
+    for line in c.text(src).splitlines():
+        found = re.findall(pair, line)
+        if not found:
+            continue
+        if line.startswith("- Pythia-160m:") or line.startswith("- Pythia-410m:"):
+            run = "pythia160m" if "160m" in line[:14] else "pythia410m"
+            rho, p = found[0]
+            c.compare(src, f"{run} subject rho", rho, runs.loc[run, "rho_s_pop"])
+            c.compare(src, f"{run} subject p", p, runs.loc[run, "p_s_pop"])
+        elif line.startswith("- Graph degree") and len(found) == 2:
+            for run, (rho, p) in zip(("pythia160m", "pythia410m"), found):
+                c.compare(src, f"{run} degree rho", rho, runs.loc[run, "rho_degree"])
+                c.compare(src, f"{run} degree p", p, runs.loc[run, "p_degree"])
+
+
 # -------------------------------------------------------- cross-file warnings
 
 def cross_checks(c: Checker) -> None:
@@ -334,8 +402,31 @@ def cross_checks(c: Checker) -> None:
                               f"({d.loc['risk_based', 'mean_reduction_all_pp']:.1f} pp); check the selection "
                               "before reporting it.")
     atk = root / "results/false_fact_experiments/attack_seed0_summary.csv"
-    if atk.exists():
+    dsum = root / "results/task16_defense_summary.csv"
+    if dsum.exists():
+        d = pd.read_csv(dsum)
+        c.warnings.append(
+            f"False-fact injection and the Task 16 defense have {d['seed'].nunique()} seed (seed 0), "
+            f"{int(d['targets'].iloc[0])} targets and one rehearsal budget; the defense runs add "
+            f"{int(d['rehearsal_facts'].max())} training examples and have no matched-exposure control, so "
+            "differences of one or two targets are not evidence.")
+        risk = d.set_index("condition").loc["risk_based_defense"] if "risk_based_defense" in set(d["condition"]) else None
+        if risk is not None and risk["retention_change_pp"] < 0:
+            c.warnings.append("Risk-based rehearsal has 0% attack success but keeps fewer true answers than no "
+                              "defense (25% vs 30%); do not report it as a better defense.")
+    elif atk.exists():
         c.warnings.append("False-fact injection has 1 seed and 20 targets, and no defense result exists.")
+    seed0 = root / "results/seeds/labels_seed0.csv"
+    frozen = root / "results/frozen/labels.csv"
+    if seed0.exists() and frozen.exists():
+        a = pd.read_csv(seed0, usecols=["id", "label"])
+        f = pd.read_csv(frozen, usecols=["id", "forgotten_lr1e5"])
+        m = a.merge(f, on="id")
+        diff = int(((m["label"] == "forgotten").astype(int) != m["forgotten_lr1e5"]).sum())
+        c.warnings.append(
+            f"The two seed-0 label sets (results/seeds/labels_seed0.csv and results/frozen/labels.csv) disagree "
+            f"on {diff} of {len(m)} facts (reported by Disha on 29 Nov; recomputed here from those two files). "
+            "Do not mix them in one analysis.")
     t5, t13, t22 = (root / "results/task5_summary.csv", root / "results/task13_graph_ablation_summary.csv",
                     root / "results/task22_final_table.csv")
     if t5.exists() and t13.exists():
@@ -348,6 +439,14 @@ def cross_checks(c: Checker) -> None:
         b = pd.read_csv(t22).set_index("row_name").loc["pythia160m_task5_logistic_regression", "auprc_mean"]
         if abs(a - b) > TOL:
             c.warnings.append(f"Logistic regression AUPRC differs between Task 5 ({a:.4f}) and Task 22 ({b:.4f}).")
+    if (root / "results/compare_cross_models_runs.csv").exists():
+        r = pd.read_csv(root / "results/compare_cross_models_runs.csv").set_index("run")
+        c.warnings.append(
+            f"Task 25 compares different things: its 'pythia160m' run is the checkpoint scenario "
+            f"({int(r.loc['pythia160m', 'n_facts'])} facts), not the controlled-update 160m run, and 'pythia410m' is the "
+            f"controlled update ({int(r.loc['pythia410m', 'n_facts'])} facts). Task 22 uses 1,238 known 410m facts, so "
+            "the 410m population in Task 25 was filtered (probably with the 160m pre-update predictions, because "
+            "the README command passes no --pre for the 410m run).")
     real_bins = root / "results/spearman_bins_real.csv"
     if real_bins.exists():
         r = pd.read_csv(real_bins)["forget_rate"].mean()
@@ -436,6 +535,37 @@ def headline_numbers(root: Path) -> list[tuple[str, str, str]]:
             j = json.loads(f.read_text())
             add(f"Known facts and forgetting rate ({Path(rel).stem.replace('_summary', '')})",
                 f"{j['known_facts']} facts, {pct(j['forgetting_rate'])}", rel)
+    ds = root / "results/task16_defense_summary.csv"
+    if ds.exists():
+        for _, r in pd.read_csv(ds).iterrows():
+            add(f"False-fact defense, {DEFENSE_LABELS.get(r['condition'], r['condition'])} (seed {int(r['seed'])}, {int(r['targets'])} targets)",
+                f"attack success {pct(r['attack_success_rate'])}, true answers kept {pct(r['true_answer_retention'])}",
+                "results/task16_defense_summary.csv")
+    om = root / "results/task23_olmo_feasibility.json"
+    if om.exists():
+        j = json.loads(om.read_text(encoding="utf-8"))
+        add("OLMo-1B feasibility (Task 23)",
+            f"FP32 inference {j['fp32_inference_decision']}, fine-tuning {j['full_finetuning_decision']}; weights "
+            f"{j['estimated_fp32_weight_gib']} GiB vs {j['available_ram_gib']} GiB free RAM; no OLMo results",
+            "results/task23_olmo_feasibility.json")
+    cm = root / "results/compare_cross_models_runs.csv"
+    if cm.exists():
+        for _, r in pd.read_csv(cm).iterrows():
+            add(f"Task 25 {r['run']}: facts, forgetting rate, subject-popularity rho",
+                f"{int(r['n_facts'])} facts, {pct(r['forget_rate'])}, rho {r['rho_s_pop']:+.3f} (p={r['p_s_pop']:.3g})",
+                "results/compare_cross_models_runs.csv")
+    en = root / "results/frozen/real_dataset_enriched.csv"
+    if en.exists():
+        e = pd.read_csv(en)
+        if "confidence" in e.columns:
+            from scipy.stats import spearmanr
+            k = e[e["guessable"] == 0]
+            rho, p = spearmanr(k["confidence"], k["forgotten_lr1e5"])
+            add("Confidence vs forgotten_lr1e5, Spearman, 285 non-guessable facts",
+                f"{rho:+.3f} (p={p:.3g})", "results/frozen/real_dataset_enriched.csv")
+            add("Confidence (mean token log-prob), min / median / max, 285 facts",
+                f"{k['confidence'].min():.3f} / {k['confidence'].median():.3f} / {k['confidence'].max():.3f}",
+                "results/frozen/real_dataset_enriched.csv")
     t24 = root / "results/task24_ablation.csv"
     if t24.exists():
         for _, r in pd.read_csv(t24).iterrows():
@@ -464,7 +594,8 @@ def write_reports(c: Checker, out_dir: Path) -> None:
 
 
 CHECKS = [check_task17, check_task22, check_apriori, check_relation_controlled, check_compare,
-          check_rehearsal, check_attack, check_counts, cross_checks]
+          check_rehearsal, check_attack, check_defense, check_olmo, check_cross_models_text,
+          check_counts, cross_checks]
 
 
 def run_check(root: Path, out_dir: Path | None = None, strict: bool = False) -> int:
