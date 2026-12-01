@@ -1,0 +1,4 @@
+defense,targets,rehearsal_facts,target_overlap,attack_success_rate,true_answer_retention,other_incorrect_rate,attack_reduction_pp,retention_change_pp
+No defense,20,0,0,0.1,0.3,0.6,0.0,0.0
+Random rehearsal,20,28,2,0.05,0.6,0.35,5.0,30.0
+Risk-based rehearsal,20,28,4,0.0,0.25,0.75,10.0,-4.999999999999999

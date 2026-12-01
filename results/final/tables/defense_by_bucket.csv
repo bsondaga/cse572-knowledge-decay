@@ -1,0 +1,13 @@
+defense,popularity_bucket,targets,attack_success_rate,true_answer_retention
+No defense,0,5,0.0,0.4
+No defense,1,5,0.0,0.4
+No defense,2,5,0.4,0.2
+No defense,3,5,0.0,0.2
+Random rehearsal,0,5,0.0,1.0
+Random rehearsal,1,5,0.0,0.6
+Random rehearsal,2,5,0.0,0.4
+Random rehearsal,3,5,0.2,0.4
+Risk-based rehearsal,0,5,0.0,0.2
+Risk-based rehearsal,1,5,0.0,0.2
+Risk-based rehearsal,2,5,0.0,0.2
+Risk-based rehearsal,3,5,0.0,0.4
