@@ -230,8 +230,27 @@ def build_task24(root: Path) -> list[Table]:
     d = read(root, "results/task24_ablation.csv")
     cols = [c for c in ["step", "n_features"] + [f"{m}_{s}" for m in METRICS for s in ("mean", "std")]
             if c in d.columns]
-    return [Table("feature_ablation", d[cols],
-                  "Table 5. Cumulative LightGBM feature-group ablation (Task 24), 285 facts, 3 seeds.")]
+    has_conf = bool((d["step"] == "+ confidence").any())
+    cap = ("Table 5. Cumulative LightGBM feature-group ablation (Task 24), 285 facts, 3 seeds. "
+           + ("Includes the pre-update confidence step (Task 7B)." if has_conf
+              else "The confidence step is not in this file yet."))
+    out = [Table("feature_ablation", d[cols], cap)]
+    enriched = "results/frozen/real_dataset_enriched.csv"
+    if (root / enriched).exists():
+        e = read(root, enriched)
+        if "confidence" in e.columns:
+            from scipy.stats import spearmanr
+            rows = []
+            for name, pop in (("non-guessable (285)", e[e["guessable"] == 0]), ("all known (929)", e)):
+                rho, p = spearmanr(pop["confidence"], pop["forgotten_lr1e5"])
+                c = pop["confidence"]
+                rows.append((name, len(pop), c.min(), c.median(), c.max(), rho, p))
+            out.append(Table("confidence_summary", pd.DataFrame(
+                rows, columns=["population", "n", "min", "median", "max", "spearman_rho", "p_value"]),
+                "Table 5b. Pre-update confidence (mean token log-probability, 0 or negative) and its Spearman "
+                "correlation with forgotten_lr1e5. Recomputed in a rerun that is not bit-identical to the run "
+                "behind the frozen labels (fact 6503286 is flagged in results/frozen/pre_update_confidence.csv)."))
+    return out
 
 
 def build_rehearsal(root: Path) -> list[Table]:
@@ -261,7 +280,7 @@ def build_attack(root: Path) -> list[Table]:
     }])
     d = pd.concat([d.astype({"popularity_bucket": str}), total], ignore_index=True)
     return [Table("attack", d, "Table 7. False-fact injection without a defense, by subject-popularity "
-                                "bucket (0 = rarest). 1 seed, 5 targets per bucket. No defense run exists yet.")]
+                                "bucket (0 = rarest). 1 seed, 5 targets per bucket. Defense runs are in Table 7b.")]
 
 
 def build_seed_stability(root: Path) -> list[Table]:
@@ -306,18 +325,70 @@ def build_scenarios(root: Path) -> list[Table]:
     return out
 
 
-def build_task16(root: Path) -> list[Table]:
-    files = sorted((root / "results").glob("task16_*"))
-    if not files:
-        raise MissingInput(["results/task16_*"])
-    raise MissingInput(["results/task16_* (no table builder yet)"])
+DEFENSE_NAMES = {"attack": "No defense", "random_defense": "Random rehearsal",
+                 "risk_based_defense": "Risk-based rehearsal"}
 
 
-def build_task23(root: Path) -> list[Table]:
-    files = sorted((root / "results").glob("task23_*"))
-    if not files:
-        raise MissingInput(["results/task23_*"])
-    raise MissingInput(["results/task23_* (no table builder yet)"])
+def build_defense(root: Path) -> list[Table]:
+    need(root, "results/task16_defense_summary.csv", "results/task16_defense_by_bucket.csv")
+    d = read(root, "results/task16_defense_summary.csv")
+    seeds = sorted(set(d["seed"].astype(int)))
+    targets = sorted(set(d["targets"].astype(int)))
+    budget = int(d["rehearsal_facts"].max())
+    d = d.assign(defense=d["condition"].map(DEFENSE_NAMES).fillna(d["condition"]),
+                 other_incorrect_rate=d["other_incorrect"] / d["targets"])
+    cols = ["defense", "targets", "rehearsal_facts", "target_overlap", "attack_success_rate",
+            "true_answer_retention", "other_incorrect_rate", "attack_reduction_pp", "retention_change_pp"]
+    seed_txt = f"{len(seeds)} seed (seed {seeds[0]})" if len(seeds) == 1 else f"{len(seeds)} seeds"
+    cap = (f"Table 7b. False-fact injection with and without a rehearsal defense: {seed_txt}, "
+           f"{targets[0]} targets, one {budget}-fact rehearsal budget (10% of 285). Rehearsal runs have "
+           f"{budget} extra training examples and no matched-exposure control; target_overlap counts "
+           "rehearsed facts that were also attack targets.")
+    b = read(root, "results/task16_defense_by_bucket.csv")
+    b = b.assign(defense=b["condition"].map(DEFENSE_NAMES).fillna(b["condition"]))
+    b = b.rename(columns={"pop_bucket": "popularity_bucket"})[
+        ["defense", "popularity_bucket", "targets", "attack_success_rate", "true_answer_retention"]]
+    return [Table("defense", d[cols], cap),
+            Table("defense_by_bucket", b, "Table 7c. Defense results by subject-popularity bucket "
+                                          "(0 = rarest), 5 targets per bucket per condition.")]
+
+
+def build_olmo(root: Path) -> list[Table]:
+    need(root, "results/task23_olmo_feasibility.json")
+    j = read_json(root, "results/task23_olmo_feasibility.json")
+    passed = bool(j.get("architecture_import_passed"))
+    rows = [
+        ("Architecture (OlmoConfig, OlmoForCausalLM import)", "passed" if passed else "failed",
+         "GO" if passed else "NO-GO"),
+        ("Memory for FP32 inference",
+         f"weights about {j['estimated_fp32_weight_gib']} GiB vs {j['available_ram_gib']} GiB RAM available "
+         f"({j['total_ram_gib']} GiB total), CUDA {'available' if j.get('cuda_available') else 'not available'}",
+         j["fp32_inference_decision"]),
+        ("Full fine-tuning", "needs gradients and optimizer states on top of the weights",
+         j["full_finetuning_decision"]),
+        ("Model run", f"weights cached: {j.get('model_weights_cached')}; model loaded: {j.get('model_loaded')}; "
+                      f"inference run: {j.get('inference_executed')}; fine-tuning run: {j.get('finetuning_executed')}",
+         "no OLMo results"),
+        ("Cross-model evaluation", "no OLMo accuracy or forgetting rate exists", str(j.get("cross_model_status"))),
+    ]
+    df = pd.DataFrame(rows, columns=["checked", "result", "decision"])
+    return [Table("olmo_feasibility", df,
+                  f"Table 9d. {j.get('model', 'OLMo')} feasibility (Task 23): a resource assessment "
+                  "(RAM, CUDA, import check), not a run. Nothing was downloaded or evaluated.")]
+
+
+def build_cross_models(root: Path) -> list[Table]:
+    need(root, "results/compare_cross_models_runs.csv")
+    d = read(root, "results/compare_cross_models_runs.csv")
+    scenario = {"pythia160m": "checkpoint step 50000 to 143000 (no controlled update)",
+                "pythia410m": "controlled TinyStories update, lr 1e-5"}
+    d.insert(1, "scenario", d["run"].map(scenario).fillna(""))
+    cols = [c for c in ["run", "scenario", "n_facts", "forget_rate", "rho_s_pop", "p_s_pop", "rho_o_pop",
+                        "rho_degree", "gap_q1_minus_q4", "kmeans_forget_spread"] if c in d.columns]
+    cap = ("Table 9e. Pythia-160m versus Pythia-410m (Task 25). The two runs are not directly comparable: "
+           "they use different updates (160m checkpoint scenario, 410m controlled update) and different "
+           "populations (n_facts differ, and the forgetting rates are 34% versus 13%). OLMo is deferred (Task 23).")
+    return [Table("cross_models", d[cols], cap)]
 
 
 BUILDERS = [
@@ -328,10 +399,11 @@ BUILDERS = [
     ("5 Feature ablation (Task 24)", build_task24),
     ("6 Rehearsal comparison (Task 11)", build_rehearsal),
     ("7 False-fact injection (Task 12)", build_attack),
+    ("7b False-fact defense (Task 16)", build_defense),
     ("8 Seed stability (Task 14)", build_seed_stability),
     ("9 Checkpoint scenario and larger model", build_scenarios),
-    ("Task 16", build_task16),
-    ("Task 23", build_task23),
+    ("9d OLMo feasibility (Task 23)", build_olmo),
+    ("9e Pythia cross-model comparison (Task 25)", build_cross_models),
 ]
 
 
@@ -450,6 +522,29 @@ def fig_attack(tables: dict[str, Table], out_dir: Path) -> bool:
     return True
 
 
+def fig_defense(tables: dict[str, Table], out_dir: Path) -> bool:
+    if "defense" not in tables:
+        return False
+    d = tables["defense"].df
+    plt = style()
+    fig, ax = plt.subplots()
+    x = np.arange(len(d))
+    w = 0.38
+    b1 = ax.bar(x - w / 2, d["attack_success_rate"] * 100, w, color=COLORS["rarest"], label="Attack success")
+    b2 = ax.bar(x + w / 2, d["true_answer_retention"] * 100, w, color=COLORS["logistic_regression"],
+                label="True answer kept")
+    ax.bar_label(b1, fmt="%.0f%%", padding=3, fontsize=12)
+    ax.bar_label(b2, fmt="%.0f%%", padding=3, fontsize=12)
+    ax.set_xticks(x)
+    ax.set_xticklabels(d["defense"])
+    ax.set_ylabel("Targets (%)")
+    ax.set_ylim(0, 100)
+    ax.set_title("False-fact injection, with and without rehearsal (1 seed, 20 targets)", fontsize=13)
+    ax.legend(frameon=False, loc="upper left")
+    save(plt, fig, out_dir, "fig_defense")
+    return True
+
+
 def fig_seeds(tables: dict[str, Table], out_dir: Path) -> bool:
     if "seed_forgetting_rates" not in tables:
         return False
@@ -485,7 +580,8 @@ def build_all(root: Path, out_dir: Path) -> tuple[dict[str, Table], list[tuple[s
             missing.append((title, e.paths))
             print(f"{title} not available (missing: {', '.join(e.paths)})")
     figs = [fig_popularity(root, out_dir), fig_predictors(tables, out_dir),
-            fig_rehearsal(tables, out_dir), fig_attack(tables, out_dir), fig_seeds(tables, out_dir)]
+            fig_rehearsal(tables, out_dir), fig_attack(tables, out_dir), fig_defense(tables, out_dir),
+            fig_seeds(tables, out_dir)]
     print(f"tables: {len(tables)}, figures: {sum(figs)}")
     return tables, missing
 

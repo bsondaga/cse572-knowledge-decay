@@ -45,8 +45,17 @@ Every value is recomputed from the file in the last column.
 | AUPRC, pythia160m_task5_lightgbm | 0.781 ± 0.093 (lift 1.48) | `results/task22_final_table.csv` |
 | Known facts and forgetting rate (pythia410m) | 1238 facts, 14.2% | `results/frozen/pythia410m_summary.json` |
 | Known facts and forgetting rate (pythia160m_checkpoint) | 875 facts, 25.6% | `results/frozen/pythia160m_checkpoint_summary.json` |
+| False-fact defense, no defense (seed 0, 20 targets) | attack success 10.0%, true answers kept 30.0% | `results/task16_defense_summary.csv` |
+| False-fact defense, random rehearsal (seed 0, 20 targets) | attack success 5.0%, true answers kept 60.0% | `results/task16_defense_summary.csv` |
+| False-fact defense, risk-based rehearsal (seed 0, 20 targets) | attack success 0.0%, true answers kept 25.0% | `results/task16_defense_summary.csv` |
+| OLMo-1B feasibility (Task 23) | FP32 inference NO-GO under current conditions, fine-tuning NO-GO; weights 3.73 GiB vs 3.75 GiB free RAM; no OLMo results | `results/task23_olmo_feasibility.json` |
+| Task 25 pythia160m: facts, forgetting rate, subject-popularity rho | 299 facts, 33.8%, rho +0.116 (p=0.0442) | `results/compare_cross_models_runs.csv` |
+| Task 25 pythia410m: facts, forgetting rate, subject-popularity rho | 557 facts, 12.9%, rho +0.059 (p=0.161) | `results/compare_cross_models_runs.csv` |
+| Confidence vs forgotten_lr1e5, Spearman, 285 non-guessable facts | -0.409 (p=6.34e-13) | `results/frozen/real_dataset_enriched.csv` |
+| Confidence (mean token log-prob), min / median / max, 285 facts | -2.057 / -0.841 / -0.461 | `results/frozen/real_dataset_enriched.csv` |
 | AUPRC, feature ablation, popularity | 0.697 ± 0.095 | `results/task24_ablation.csv` |
 | AUPRC, feature ablation, + graph | 0.654 ± 0.036 | `results/task24_ablation.csv` |
 | AUPRC, feature ablation, + relation one-hots | 0.709 ± 0.062 | `results/task24_ablation.csv` |
-| AUPRC, feature ablation, + mention counts | 0.682 ± 0.030 | `results/task24_ablation.csv` |
+| AUPRC, feature ablation, + confidence | 0.746 ± 0.067 | `results/task24_ablation.csv` |
+| AUPRC, feature ablation, + mention counts | 0.735 ± 0.032 | `results/task24_ablation.csv` |
 | AUPRC, feature ablation, prevalence baseline | 0.527 ± 0.013 | `results/task24_ablation.csv` |
